@@ -1,9 +1,9 @@
 {
   "product": "Flow Automatico",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "platform": "win-x64",
   "channel": "stable",
-  "url": "https://github.com/KCarino18/Flow-Automatico/releases/download/v1.0.0/FlowAutomatico-1.0.0-win-x64.zip",
-  "sha256": "dadc467f6fb1b6d22801dd114b9d191f0fc79eba094e312c372ebb369a906f20",
-  "notes": "First release."
+  "url": "https://github.com/KCarino18/Flow-Automatico/releases/download/v1.0.1/FlowAutomatico-1.0.1-win-x64.zip",
+  "sha256": "915b9d87d818fcad1c35f054e339ba8930ec26013d2b250d1ca68efe5d836e31",
+  "notes": "Fixes startup, worker runs, folder triggers, undo, and path checks."
 }

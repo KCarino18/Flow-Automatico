@@ -51,6 +51,12 @@ public partial class MainWindow : Window
         RefreshHistory();
     }
 
+    WorkflowEngine Engine()
+    {
+        var secrets = new WindowsCredentialStore();
+        return new WorkflowEngine(_store, new DiskWorkflowFiles(Path.Combine(_store.Root, "backups")), new AiRouter(secrets), secrets.Values());
+    }
+
     void RefreshProvider()
     {
         var settings = _store.LoadSettings();
@@ -77,6 +83,8 @@ public partial class MainWindow : Window
         _workflow.Name = string.IsNullOrWhiteSpace(WorkflowName.Text) ? "Untitled workflow" : WorkflowName.Text.Trim();
         _workflow.ScheduleTime = string.IsNullOrWhiteSpace(ScheduleBox.Text) ? null : ScheduleBox.Text.Trim();
         _workflow.FolderTriggerPath = string.IsNullOrWhiteSpace(FolderBox.Text) ? null : FolderBox.Text.Trim();
+        CrashLog.Trace("save");
+        CrashLog.SetContext(_workflow.Id, null, null);
         var errors = GraphValidator.Validate(_workflow);
         _store.SaveWorkflow(_workflow);
         if (!string.IsNullOrWhiteSpace(_workflow.ScheduleTime) || !string.IsNullOrWhiteSpace(_workflow.FolderTriggerPath))
@@ -87,7 +95,8 @@ public partial class MainWindow : Window
             }
             catch (Exception ex)
             {
-                Status.Text = "Saved. Triggers were not registered: " + ex.Message;
+                var line = CrashLog.Fail("save", ex);
+                Status.Text = "Saved. Triggers were not registered." + (string.IsNullOrWhiteSpace(line) ? "" : " " + line);
                 ReloadList();
                 return;
             }
@@ -128,6 +137,8 @@ public partial class MainWindow : Window
         var dialog = new OpenFolderDialog { Title = "Choose an allowed folder" };
         if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.FolderName))
             return;
+        if (_workflow.AllowedRoots.Contains(dialog.FolderName, StringComparer.OrdinalIgnoreCase))
+            return;
         _workflow.AllowedRoots.Add(dialog.FolderName);
         Roots.ItemsSource = _workflow.AllowedRoots.ToList();
     }
@@ -156,12 +167,14 @@ public partial class MainWindow : Window
         _store.SaveRun(run);
         if (dryRun)
         {
-            var engine = new WorkflowEngine(_store, new DiskWorkflowFiles(Path.Combine(_store.Root, "backups")), new AiRouter(new WindowsCredentialStore()));
+            var engine = Engine();
             var outcome = engine.ExecuteAsync(_workflow, run, CancellationToken.None).GetAwaiter().GetResult();
             Status.Text = "Dry run: " + outcome.Status + ". " + (outcome.Message ?? "No files were changed.");
         }
         else
         {
+            CrashLog.Trace("worker start");
+            CrashLog.SetContext(_workflow.Id, run.Id, null);
             Process.Start(new ProcessStartInfo
             {
                 FileName = Environment.ProcessPath ?? AppPaths.InstalledExe,
@@ -175,8 +188,7 @@ public partial class MainWindow : Window
 
     void Undo_Click(object sender, RoutedEventArgs e)
     {
-        var engine = new WorkflowEngine(_store, new DiskWorkflowFiles(Path.Combine(_store.Root, "backups")), new AiRouter(new WindowsCredentialStore()));
-        Status.Text = engine.UndoLatest() ? "The last backed-up file change was restored." : "There is no file change to undo.";
+        Status.Text = Engine().UndoLatest(_workflow?.Id) ? "The last backed-up file change was restored." : "There is no file change to undo.";
     }
 
     void Describe_Click(object sender, RoutedEventArgs e)
@@ -201,6 +213,8 @@ public partial class MainWindow : Window
         var dialog = new ReviewWindow(_store, run);
         if (dialog.ShowDialog() == true)
         {
+            CrashLog.Trace("worker start");
+            CrashLog.SetContext(run.WorkflowId, run.Id, run.WaitingNodeId);
             Process.Start(new ProcessStartInfo
             {
                 FileName = Environment.ProcessPath ?? AppPaths.InstalledExe,
@@ -226,9 +240,17 @@ public partial class MainWindow : Window
         var dialog = new SaveFileDialog { Filter = "Workflow JSON|*.json", FileName = _workflow.Name + ".json" };
         if (dialog.ShowDialog() != true)
             return;
-        var secrets = new WindowsCredentialStore().Values();
-        File.WriteAllText(dialog.FileName, WorkflowExport.ToJson(_workflow, secrets));
-        Status.Text = "Exported without credentials.";
+        try
+        {
+            var secrets = new WindowsCredentialStore().Values();
+            File.WriteAllText(dialog.FileName, WorkflowExport.ToJson(_workflow, secrets));
+            Status.Text = "Exported without credentials.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            var line = CrashLog.Fail("export", ex);
+            Status.Text = string.IsNullOrWhiteSpace(line) ? "The workflow could not be exported." : line;
+        }
     }
 
     void History_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -243,8 +265,12 @@ public partial class MainWindow : Window
     {
         if (_workflow == null)
             return;
-        History.ItemsSource = _store.ListRuns().Where(run => run.WorkflowId == _workflow.Id).ToList();
-        History.DisplayMemberPath = "Status";
+        var selectedId = (History.SelectedItem as RunDocument)?.Id;
+        var runs = _store.ListRuns().Where(run => run.WorkflowId == _workflow.Id).ToList();
+        History.DisplayMemberPath = "HistoryLabel";
+        History.ItemsSource = runs;
+        if (selectedId != null)
+            History.SelectedItem = runs.FirstOrDefault(run => run.Id == selectedId);
     }
 
     void Window_KeyDown(object sender, KeyEventArgs e)

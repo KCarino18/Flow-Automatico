@@ -27,6 +27,7 @@ public partial class StartupWindow : Window
 
     static async Task<string> CheckAsync()
     {
+        CrashLog.Trace("update check");
         try
         {
             using var key = UpdateSignature.LoadPublic(ProductInfo.PinnedPublicKeyPem);
@@ -50,9 +51,11 @@ public partial class StartupWindow : Window
             }
             return result.Message;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return "Couldn't confirm the latest version. This copy will keep running.";
+            var line = CrashLog.Fail("update check", ex);
+            var message = "Couldn't confirm the latest version. This copy will keep running.";
+            return string.IsNullOrWhiteSpace(line) ? message : message + " " + line;
         }
     }
 }

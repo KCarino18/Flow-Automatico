@@ -39,13 +39,27 @@ public partial class SettingsWindow : Window
             settings.TimeoutSeconds = Math.Max(1, timeout);
         if (int.TryParse(RetryBox.Text, out var retries))
             settings.MaxRetries = Math.Max(0, retries);
-        settings.OllamaBase = string.IsNullOrWhiteSpace(OllamaBox.Text) ? "http://127.0.0.1:11434" : OllamaBox.Text.Trim();
-        settings.LmStudioBase = string.IsNullOrWhiteSpace(LmBox.Text) ? "http://127.0.0.1:1234" : LmBox.Text.Trim();
-        _store.SaveSettings(settings);
-        SaveKey("openai", OpenAiKey.Password);
-        SaveKey("anthropic", AnthropicKey.Password);
-        SaveKey("gemini", GeminiKey.Password);
-        Saved.Text = "Saved. " + ProviderCatalog.Describe(settings.Provider).Notice;
+        if (!LocalAddress.TryNormalize(OllamaBox.Text, "http://127.0.0.1:11434", out var ollama)
+            || !LocalAddress.TryNormalize(LmBox.Text, "http://127.0.0.1:1234", out var lmStudio))
+        {
+            Saved.Text = "Ollama and LM Studio stay on this PC. Use 127.0.0.1 or localhost.";
+            return;
+        }
+        settings.OllamaBase = ollama;
+        settings.LmStudioBase = lmStudio;
+        try
+        {
+            _store.SaveSettings(settings);
+            SaveKey("openai", OpenAiKey.Password);
+            SaveKey("anthropic", AnthropicKey.Password);
+            SaveKey("gemini", GeminiKey.Password);
+            Saved.Text = "Saved. " + ProviderCatalog.Describe(settings.Provider).Notice;
+        }
+        catch (Exception ex)
+        {
+            var line = CrashLog.Fail("save", ex);
+            Saved.Text = string.IsNullOrWhiteSpace(line) ? "Settings could not be saved." : line;
+        }
     }
 
     void SaveKey(string name, string value)

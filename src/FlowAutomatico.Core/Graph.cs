@@ -140,6 +140,12 @@ public static class PathSandbox
             return false;
         }
 
+        if (!TryResolveLinks(candidate, out var resolved))
+        {
+            error = "Path is invalid.";
+            return false;
+        }
+
         foreach (var root in allowedRoots)
         {
             if (string.IsNullOrWhiteSpace(root))
@@ -154,16 +160,67 @@ public static class PathSandbox
                 continue;
             }
 
-            if (candidate.Equals(rootFull, StringComparison.OrdinalIgnoreCase)
-                || candidate.StartsWith(rootFull.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            if (!TryResolveLinks(rootFull, out var rootResolved))
+                continue;
+
+            if (resolved.Equals(rootResolved, StringComparison.OrdinalIgnoreCase)
+                || resolved.StartsWith(rootResolved.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
             {
-                fullPath = candidate;
+                fullPath = resolved;
                 return true;
             }
         }
 
         error = "Path is outside the allowed folders.";
         return false;
+    }
+
+    static bool TryResolveLinks(string fullPath, out string resolved)
+    {
+        resolved = fullPath;
+        try
+        {
+            var root = Path.GetPathRoot(fullPath);
+            if (string.IsNullOrEmpty(root))
+                return false;
+            var relative = Path.GetRelativePath(root, fullPath);
+            if (relative is "." or "")
+            {
+                resolved = root;
+                return true;
+            }
+
+            var segments = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+            var current = root;
+            for (var i = 0; i < segments.Length; i++)
+            {
+                var next = Path.Combine(current, segments[i]);
+                if (!File.Exists(next) && !Directory.Exists(next))
+                {
+                    resolved = Path.Combine(current, string.Join(Path.DirectorySeparatorChar, segments.Skip(i)));
+                    return true;
+                }
+
+                var link = File.ResolveLinkTarget(next, returnFinalTarget: true);
+                if (link == null)
+                {
+                    current = next;
+                    continue;
+                }
+
+                var target = link.FullName;
+                if (!Path.IsPathRooted(target))
+                    target = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(next) ?? current, target));
+                current = target;
+            }
+
+            resolved = current;
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 }
 
@@ -215,6 +272,233 @@ public static class DiagnosticLog
         Directory.CreateDirectory(dataRoot);
         var line = DateTimeOffset.Now.ToString("u") + " " + Redaction.Redact(message, secrets) + Environment.NewLine;
         File.AppendAllText(Path.Combine(dataRoot, "diagnostic.log"), line);
+    }
+}
+
+public static class CrashLog
+{
+    static readonly object Gate = new();
+    static readonly List<string> Breadcrumbs = [];
+    static readonly List<string> Secrets = [];
+    static string? Root;
+    static string? WorkflowId;
+    static string? RunId;
+    static string? NodeId;
+
+    public static string Role { get; set; } = "studio";
+
+    public static void Use(string dataRoot)
+    {
+        lock (Gate)
+        {
+            Root = dataRoot;
+            Breadcrumbs.Clear();
+            Secrets.Clear();
+            WorkflowId = null;
+            RunId = null;
+            NodeId = null;
+        }
+    }
+
+    public static void SetSecrets(IEnumerable<string>? secrets)
+    {
+        lock (Gate)
+        {
+            Secrets.Clear();
+            if (secrets == null)
+                return;
+            foreach (var secret in secrets)
+            {
+                if (!string.IsNullOrEmpty(secret))
+                    Secrets.Add(secret);
+            }
+        }
+    }
+
+    public static void Remember(string? secret)
+    {
+        if (string.IsNullOrEmpty(secret))
+            return;
+        lock (Gate)
+            Secrets.Add(secret);
+    }
+
+    public static void SetContext(string? workflowId, string? runId, string? nodeId)
+    {
+        lock (Gate)
+        {
+            WorkflowId = workflowId;
+            RunId = runId;
+            NodeId = nodeId;
+        }
+    }
+
+    public static void Trace(string operation, string? dataRoot = null)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                var root = dataRoot ?? Root;
+                if (string.IsNullOrWhiteSpace(root))
+                    return;
+                var line = Stamp() + " " + Role + " " + operation;
+                Breadcrumbs.Add(line);
+                if (Breadcrumbs.Count > 40)
+                    Breadcrumbs.RemoveAt(0);
+                AppendSession(root, line);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    public static string Fail(string operation, Exception exception, string? dataRoot = null)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                var root = dataRoot ?? Root;
+                if (string.IsNullOrWhiteSpace(root))
+                    return "";
+                var secrets = Secrets.ToArray();
+                var cause = Cause(operation, exception);
+                var directory = Path.Combine(root, "crashes");
+                Directory.CreateDirectory(directory);
+                var path = NextPath(directory);
+                var dialog = "Flow Automatico hit a problem during " + operation + ". The details are in " + path;
+                var record = new CrashRecord
+                {
+                    When = Stamp(),
+                    Version = ProductInfo.Version,
+                    Role = Role,
+                    Operation = Clean(operation, secrets),
+                    WorkflowId = WorkflowId,
+                    RunId = RunId,
+                    NodeId = NodeId,
+                    Cause = cause,
+                    ExceptionType = exception.GetType().FullName ?? exception.GetType().Name,
+                    Message = Clean(exception.Message, secrets),
+                    Stack = Clean(StackOf(exception), secrets),
+                    Inner = Inners(exception, secrets),
+                    Breadcrumbs = Breadcrumbs.Select(line => Clean(line, secrets)).ToList(),
+                    Dialog = dialog
+                };
+                File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(record, JsonOptions.File));
+                AppendSession(root, Stamp() + " " + Role + " FAIL " + operation + " " + cause);
+                return dialog;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return "";
+        }
+    }
+
+    static string Cause(string operation, Exception exception)
+    {
+        for (Exception? current = exception; current != null; current = current.InnerException)
+        {
+            var name = current.GetType().Name;
+            if (name is "AiNetworkException" or "HttpRequestException" or "SocketException" or "TimeoutException" or "TaskCanceledException" or "OperationCanceledException")
+                return "network";
+            if (name is "IOException" or "UnauthorizedAccessException" or "DriveNotFoundException")
+                return "disk";
+            if (name is "PathRejectedException")
+                return "path";
+            if (name.Contains("Approval", StringComparison.Ordinal))
+                return "approval";
+            if (name.Contains("License", StringComparison.Ordinal))
+                return "license";
+            if (name.Contains("Update", StringComparison.Ordinal))
+                return "update";
+            if (name.StartsWith("Ai", StringComparison.Ordinal))
+                return "provider";
+        }
+
+        if (operation.Contains("license", StringComparison.OrdinalIgnoreCase))
+            return "license";
+        if (operation.Contains("update", StringComparison.OrdinalIgnoreCase))
+            return "update";
+        if (operation.Contains("approval", StringComparison.OrdinalIgnoreCase))
+            return "approval";
+        if (operation.Contains("provider", StringComparison.OrdinalIgnoreCase))
+            return "provider";
+        return "unhandled";
+    }
+
+    static List<CrashInner> Inners(Exception exception, string[] secrets)
+    {
+        var inners = new List<CrashInner>();
+        for (var current = exception.InnerException; current != null && inners.Count < 8; current = current.InnerException)
+        {
+            inners.Add(new CrashInner
+            {
+                ExceptionType = current.GetType().FullName ?? current.GetType().Name,
+                Message = Clean(current.Message, secrets),
+                Stack = Clean(StackOf(current), secrets)
+            });
+        }
+        return inners;
+    }
+
+    static string StackOf(Exception exception)
+    {
+        var detailed = new System.Diagnostics.StackTrace(exception, true).ToString();
+        if (!string.IsNullOrWhiteSpace(detailed))
+            return detailed.Trim();
+        return exception.StackTrace ?? "";
+    }
+
+    static string Clean(string? text, IEnumerable<string> secrets) => Redaction.Redact(text, secrets);
+
+    static string Stamp() => DateTimeOffset.UtcNow.ToString("yyyy-MM-dd HH:mm:ss'Z'");
+
+    static string NextPath(string directory)
+    {
+        var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss");
+        var path = Path.Combine(directory, "crash-" + stamp + ".json");
+        var suffix = 1;
+        while (File.Exists(path))
+        {
+            path = Path.Combine(directory, "crash-" + stamp + "-" + suffix + ".json");
+            suffix++;
+        }
+        return path;
+    }
+
+    static void AppendSession(string dataRoot, string line)
+    {
+        var directory = Path.Combine(dataRoot, "crashes");
+        Directory.CreateDirectory(directory);
+        File.AppendAllText(Path.Combine(directory, "session.log"), line + Environment.NewLine);
+    }
+
+    sealed class CrashRecord
+    {
+        public string When { get; set; } = "";
+        public string Version { get; set; } = "";
+        public string Role { get; set; } = "";
+        public string Operation { get; set; } = "";
+        public string? WorkflowId { get; set; }
+        public string? RunId { get; set; }
+        public string? NodeId { get; set; }
+        public string Cause { get; set; } = "";
+        public string ExceptionType { get; set; } = "";
+        public string Message { get; set; } = "";
+        public string Stack { get; set; } = "";
+        public List<CrashInner> Inner { get; set; } = [];
+        public List<string> Breadcrumbs { get; set; } = [];
+        public string Dialog { get; set; } = "";
+    }
+
+    sealed class CrashInner
+    {
+        public string ExceptionType { get; set; } = "";
+        public string Message { get; set; } = "";
+        public string Stack { get; set; } = "";
     }
 }
 

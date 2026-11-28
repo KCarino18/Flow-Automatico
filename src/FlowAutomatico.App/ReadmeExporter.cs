@@ -95,7 +95,7 @@ public static class ReadmeExporter
         [
             "Version 1.0.0 is a one-time purchase for this major version. It is not a subscription. Optional paid upgrades may be offered later. This purchase does not promise lifetime updates or lifetime support.",
             "On startup the app checks a signed manifest on the public GitHub release channel. A verified newer build is downloaded, checked, and installed, then the app restarts. If you are offline, or the manifest fails its signature or hash, the current build stays and the app tells you the latest version could not be confirmed.",
-            "Refunds are handled by the seller through Gumroad. Changelog: 1.0.0 is the first release, with the canvas, file steps, approvals, dry run, undo, local and bring-your-own AI, receipt activation, and signed updates."
+            "Refunds are handled by the seller through Gumroad. Changelog: 1.0.0 is the first release. 1.0.1 fixes startup, worker runs, folder triggers, undo, and path checks."
         ]);
         pdf.Save(Path.Combine(outputDirectory, "Flow-Automatico-ReadMe.pdf"));
     }

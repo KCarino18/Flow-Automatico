@@ -25,7 +25,11 @@ Report.Check(InstallLeavesUserData(), "uninstall keeps user data");
 Report.Check(CredentialRoundTrip(), "credential manager round trip");
 Report.Check(TriggerRegistrationIsLocal(), "trigger registration records");
 Report.Check(FolderTriggerRejectsOutsidePath(), "folder trigger stays in the allowed folder");
+Report.Check(FolderEventIgnoresChangedAndOutsidePath(), "folder event ignores changes and outside paths");
+Report.Check(JunctionOutsideAllowedRootIsRejected(), "junction outside an allowed folder is rejected");
+Report.Check(await UndoStaysOnTheSelectedWorkflow(), "undo stays on the selected workflow");
 Report.Check(PinnedKeyMatchesPrivateKey(), "pinned update key matches the private key");
+Report.Check(CrashFileRecordsTheFailure(), "crash file records the step and redacts secrets");
 
 Console.WriteLine(Report.Failed == 0 ? "ALL PASSED" : Report.Failed + " FAILED");
 return Report.Failed == 0 ? 0 : 1;
@@ -411,7 +415,24 @@ static async Task<bool> ProviderFailures()
     handler.Bodies.Clear();
     await router.GenerateAsync(Request("openai", "schema please", schema: "{\"type\":\"object\"}"), CancellationToken.None);
     var openAiBody = handler.Bodies[0];
-    return rate.Text == "ok"
+    AiException? remote = null;
+    try
+    {
+        await router.GenerateAsync(new GenerateRequest
+        {
+            Provider = "ollama",
+            Model = "m",
+            Messages = [new AiMessage { Content = "hi" }],
+            OllamaBase = "http://example.com:11434",
+            BudgetUsd = 1
+        }, CancellationToken.None);
+    }
+    catch (AiException ex) when (ex is not AiNetworkException)
+    {
+        remote = ex;
+    }
+    return remote != null
+        && rate.Text == "ok"
         && rateCalls >= 3
         && auth != null
         && authCalls == 1
@@ -596,6 +617,93 @@ static bool TriggerRegistrationIsLocal()
         && registrar.Calls.Any(c => c.Contains(workflow.Id, StringComparison.Ordinal) && c.Contains("09:30", StringComparison.Ordinal));
 }
 
+static async Task<bool> UndoStaysOnTheSelectedWorkflow()
+{
+    var root = Temp();
+    var allowed = Path.Combine(root, "allowed");
+    Directory.CreateDirectory(allowed);
+    var first = Path.Combine(allowed, "a.txt");
+    var second = Path.Combine(allowed, "b.txt");
+    File.WriteAllText(first, "aaa");
+    File.WriteAllText(second, "bbb");
+    var store = new DocumentStore(Path.Combine(root, "data"));
+    var engine = new WorkflowEngine(store, new DiskWorkflowFiles(Path.Combine(store.Root, "backups")), new FakeAi());
+
+    async Task<string> Delete(string path)
+    {
+        var workflow = Workflow(allowed);
+        var start = Node(workflow, NodeTypes.ManualStart);
+        var delete = Node(workflow, NodeTypes.DeleteFile);
+        delete.Config["path"] = path;
+        workflow.Edges.Add(new EdgeRecord { Source = start.Id, Target = delete.Id });
+        store.SaveWorkflow(workflow);
+        var run = new RunDocument { WorkflowId = workflow.Id, StartMode = "manual" };
+        store.SaveRun(run);
+        store.SaveApproval(new ApprovalRecord { RunId = run.Id, NodeId = delete.Id, Granted = true, Source = "review-screen" });
+        var outcome = await engine.ExecuteAsync(workflow, run, CancellationToken.None);
+        return outcome.Status == RunStatus.Completed ? workflow.Id : "";
+    }
+
+    var firstId = await Delete(first);
+    await Task.Delay(30);
+    var secondId = await Delete(second);
+    return firstId.Length > 0
+        && secondId.Length > 0
+        && firstId != secondId
+        && engine.UndoLatest(firstId)
+        && File.ReadAllText(first) == "aaa"
+        && !File.Exists(second);
+}
+
+static bool FolderEventIgnoresChangedAndOutsidePath()
+{
+    var root = Temp();
+    var allowed = Path.Combine(root, "allowed");
+    var inbox = Path.Combine(allowed, "inbox");
+    Directory.CreateDirectory(inbox);
+    var workflow = Workflow(allowed);
+    workflow.FolderTriggerPath = inbox;
+    var inside = Path.Combine(inbox, "a.txt");
+    File.WriteAllText(inside, "hi");
+    var outside = Path.Combine(root, "other.txt");
+    File.WriteAllText(outside, "no");
+    return FolderEvents.Accepts(WatcherChangeTypes.Created, workflow, inside)
+        && !FolderEvents.Accepts(WatcherChangeTypes.Changed, workflow, inside)
+        && !FolderEvents.Accepts(WatcherChangeTypes.Created, workflow, outside);
+}
+
+static bool JunctionOutsideAllowedRootIsRejected()
+{
+    var root = Temp();
+    var allowed = Path.Combine(root, "allowed");
+    var secret = Path.Combine(root, "secret");
+    Directory.CreateDirectory(allowed);
+    Directory.CreateDirectory(secret);
+    File.WriteAllText(Path.Combine(secret, "note.txt"), "secret");
+    var link = Path.Combine(allowed, "link");
+    if (!CreateJunction(link, secret))
+        return false;
+    var local = Path.Combine(allowed, "local.txt");
+    File.WriteAllText(local, "ok");
+    var escaped = !PathSandbox.TryResolve(Path.Combine(link, "note.txt"), [allowed], out _, out _);
+    var kept = PathSandbox.TryResolve(local, [allowed], out var full, out _) && File.ReadAllText(full) == "ok";
+    return escaped && kept;
+}
+
+static bool CreateJunction(string link, string target)
+{
+    using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+    {
+        FileName = "cmd.exe",
+        Arguments = "/c mklink /J \"" + link + "\" \"" + target + "\"",
+        CreateNoWindow = true,
+        UseShellExecute = false
+    });
+    if (process == null || !process.WaitForExit(5000))
+        return false;
+    return process.ExitCode == 0 && Directory.Exists(link);
+}
+
 static bool FolderTriggerRejectsOutsidePath()
 {
     var workflow = new WorkflowDocument
@@ -606,6 +714,52 @@ static bool FolderTriggerRejectsOutsidePath()
     return FolderEvents.ShouldStart(workflow, @"C:\allowed\inbox\a.txt")
         && !FolderEvents.ShouldStart(workflow, @"C:\allowed\..\Windows\a.txt")
         && !FolderEvents.ShouldStart(workflow, @"D:\other\a.txt");
+}
+
+static bool CrashFileRecordsTheFailure()
+{
+    var root = Path.Combine(Temp(), "data");
+    Directory.CreateDirectory(root);
+    CrashLog.Use(root);
+    CrashLog.Role = "studio";
+    CrashLog.SetSecrets(["super-secret-value"]);
+    CrashLog.SetContext("workflow-1", "run-1", "node-1");
+    CrashLog.Trace("license check");
+    string dialog;
+    try
+    {
+        CrashProbe.Throw("super-secret-value");
+        return false;
+    }
+    catch (Exception ex)
+    {
+        dialog = CrashLog.Fail("write file", ex);
+    }
+
+    var directory = Path.Combine(root, "crashes");
+    var files = Directory.GetFiles(directory, "crash-*.json");
+    if (files.Length != 1)
+        return false;
+    var text = File.ReadAllText(files[0]);
+    var session = File.ReadAllText(Path.Combine(directory, "session.log"));
+    return dialog.Contains(files[0], StringComparison.Ordinal)
+        && text.Contains("\"cause\": \"disk\"", StringComparison.Ordinal)
+        && text.Contains("write file", StringComparison.Ordinal)
+        && text.Contains("IOException", StringComparison.Ordinal)
+        && text.Contains("CrashProbe.Throw", StringComparison.Ordinal)
+        && text.Contains(".cs:line", StringComparison.Ordinal)
+        && text.Contains("[redacted]", StringComparison.Ordinal)
+        && text.Contains("workflow-1", StringComparison.Ordinal)
+        && text.Contains("run-1", StringComparison.Ordinal)
+        && text.Contains("node-1", StringComparison.Ordinal)
+        && text.Contains(ProductInfo.Version, StringComparison.Ordinal)
+        && text.Contains("studio", StringComparison.Ordinal)
+        && text.Contains("license check", StringComparison.Ordinal)
+        && !text.Contains("super-secret-value", StringComparison.Ordinal)
+        && !text.Contains("sk-abcdefghijklmnop", StringComparison.Ordinal)
+        && session.Contains("license check", StringComparison.Ordinal)
+        && session.Contains("FAIL write file disk", StringComparison.Ordinal)
+        && !session.Contains("super-secret-value", StringComparison.Ordinal);
 }
 
 static bool PinnedKeyMatchesPrivateKey()
@@ -682,6 +836,13 @@ static byte[] ZipOf(params (string Name, string Content)[] files)
     var zip = Path.Combine(Temp(), "package.zip");
     System.IO.Compression.ZipFile.CreateFromDirectory(directory, zip);
     return File.ReadAllBytes(zip);
+}
+
+static class CrashProbe
+{
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    public static void Throw(string secret) =>
+        throw new IOException("disk full while writing " + secret + " and sk-abcdefghijklmnop");
 }
 
 sealed class FakeAi : IAiClient

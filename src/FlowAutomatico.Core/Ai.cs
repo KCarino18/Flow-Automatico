@@ -42,6 +42,7 @@ public sealed class ProviderCapabilities
 public class AiException : Exception
 {
     public AiException(string message) : base(message) { }
+    public AiException(string message, Exception inner) : base(message, inner) { }
 }
 public sealed class AiAuthenticationException : AiException
 {
@@ -54,10 +55,12 @@ public sealed class AiRateLimitException : AiException
 public sealed class AiNetworkException : AiException
 {
     public AiNetworkException() : base("network") { }
+    public AiNetworkException(Exception inner) : base("network", inner) { }
 }
 public sealed class AiMalformedException : AiException
 {
     public AiMalformedException() : base("malformed") { }
+    public AiMalformedException(Exception inner) : base("malformed", inner) { }
 }
 public sealed class AiBudgetException : AiException
 {
@@ -102,19 +105,35 @@ public static class ProviderCatalog
     public static IReadOnlyList<string> Names { get; } = ["ollama", "lmstudio", "openai", "anthropic", "gemini"];
 }
 
+public static class LocalAddress
+{
+    public static bool TryNormalize(string? text, string fallback, out string normalized)
+    {
+        var value = string.IsNullOrWhiteSpace(text) ? fallback : text.Trim();
+        normalized = value.TrimEnd('/');
+        if (!Uri.TryCreate(normalized, UriKind.Absolute, out var uri))
+            return false;
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+            return false;
+        return uri.IsLoopback;
+    }
+}
+
 public sealed class AiRouter : IAiClient
 {
+    static readonly HttpClient Shared = new() { Timeout = Timeout.InfiniteTimeSpan };
     readonly Func<string, HttpClient> _clients;
     readonly ISecretStore _secrets;
 
     public AiRouter(ISecretStore secrets, Func<string, HttpClient>? clients = null)
     {
         _secrets = secrets;
-        _clients = clients ?? (_ => new HttpClient());
+        _clients = clients ?? (_ => Shared);
     }
 
     public async Task<GenerateResult> GenerateAsync(GenerateRequest request, CancellationToken cancellationToken)
     {
+        CrashLog.Trace("provider call");
         var estimate = CostEstimate.Usd(request.Provider, request.TextLength);
         if (estimate > request.BudgetUsd)
             throw new AiBudgetException($"Estimated cost {estimate:0.000} USD is above the budget of {request.BudgetUsd:0.00} USD.");
@@ -128,11 +147,11 @@ public sealed class AiRouter : IAiClient
             {
                 return request.Provider.ToLowerInvariant() switch
                 {
-                    "openai" => await ChatCompletionsAsync("https://api.openai.com/v1/chat/completions", Bearer(request.Provider), request, true, timeout.Token),
-                    "lmstudio" => await ChatCompletionsAsync(Trim(request.LmStudioBase) + "/v1/chat/completions", null, request, false, timeout.Token),
-                    "anthropic" => await AnthropicAsync(request, timeout.Token),
-                    "gemini" => await GeminiAsync(request, timeout.Token),
-                    "ollama" => await OllamaAsync(request, timeout.Token),
+                    "openai" => await ChatCompletionsAsync("https://api.openai.com/v1/chat/completions", Bearer(request.Provider), request, true, timeout.Token).ConfigureAwait(false),
+                    "lmstudio" => await ChatCompletionsAsync(LocalBase(request.LmStudioBase, "http://127.0.0.1:1234") + "/v1/chat/completions", null, request, false, timeout.Token).ConfigureAwait(false),
+                    "anthropic" => await AnthropicAsync(request, timeout.Token).ConfigureAwait(false),
+                    "gemini" => await GeminiAsync(request, timeout.Token).ConfigureAwait(false),
+                    "ollama" => await OllamaAsync(request, timeout.Token).ConfigureAwait(false),
                     _ => throw new AiException("Choose a supported AI provider.")
                 };
             }
@@ -140,10 +159,10 @@ public sealed class AiRouter : IAiClient
             {
                 if (ex is TaskCanceledException && cancellationToken.IsCancellationRequested)
                     throw;
-                if (attempts >= request.MaxRetries || ex is AiAuthenticationException or AiMalformedException)
-                    throw ex is TaskCanceledException or HttpRequestException ? new AiNetworkException() : ex;
+                if (attempts >= request.MaxRetries)
+                    throw ex is TaskCanceledException or HttpRequestException ? new AiNetworkException(ex) : ex;
                 attempts++;
-                await Task.Delay(TimeSpan.FromMilliseconds(20 * attempts), cancellationToken);
+                await Task.Delay(TimeSpan.FromMilliseconds(20 * attempts), cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -160,7 +179,7 @@ public sealed class AiRouter : IAiClient
             payload["response_format"] = new { type = "json_object" };
             payload["messages"] = request.Messages.Select(m => new { role = m.Role, content = m.Content + "\nRespond with JSON." }).ToArray();
         }
-        var body = await SendAsync(url, JsonSerializer.Serialize(payload), request, bearer, null, cancellationToken);
+        var body = await SendAsync(url, JsonSerializer.Serialize(payload), request, bearer, null, cancellationToken).ConfigureAwait(false);
         return new GenerateResult { Text = ReadPath(body, root => root.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? "") };
     }
 
@@ -177,7 +196,7 @@ public sealed class AiRouter : IAiClient
             ["x-api-key"] = RequireKey("anthropic"),
             ["anthropic-version"] = "2023-06-01"
         };
-        var body = await SendAsync("https://api.anthropic.com/v1/messages", payload, request, null, headers, cancellationToken);
+        var body = await SendAsync("https://api.anthropic.com/v1/messages", payload, request, null, headers, cancellationToken).ConfigureAwait(false);
         return new GenerateResult { Text = ReadPath(body, root => root.GetProperty("content")[0].GetProperty("text").GetString() ?? "") };
     }
 
@@ -196,7 +215,7 @@ public sealed class AiRouter : IAiClient
             request,
             null,
             new Dictionary<string, string> { ["x-goog-api-key"] = RequireKey("gemini") },
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
         return new GenerateResult { Text = ReadPath(body, root => root.GetProperty("candidates")[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString() ?? "") };
     }
 
@@ -208,7 +227,7 @@ public sealed class AiRouter : IAiClient
             stream = false,
             messages = request.Messages.Select(m => new { role = m.Role, content = m.Content }).ToArray()
         });
-        var body = await SendAsync(Trim(request.OllamaBase) + "/api/chat", payload, request, null, null, cancellationToken);
+        var body = await SendAsync(LocalBase(request.OllamaBase, "http://127.0.0.1:11434") + "/api/chat", payload, request, null, null, cancellationToken).ConfigureAwait(false);
         return new GenerateResult { Text = ReadPath(body, root => root.GetProperty("message").GetProperty("content").GetString() ?? "") };
     }
 
@@ -224,25 +243,24 @@ public sealed class AiRouter : IAiClient
             foreach (var pair in headers)
                 message.Headers.TryAddWithoutValidation(pair.Key, pair.Value);
         }
-        HttpResponseMessage response;
         try
         {
-            response = await client.SendAsync(message, cancellationToken);
+            using var response = await client.SendAsync(message, cancellationToken).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                throw new AiAuthenticationException();
+            if ((int)response.StatusCode == 429)
+                throw new AiRateLimitException();
+            if ((int)response.StatusCode >= 500)
+                throw new AiNetworkException();
+            if (!response.IsSuccessStatusCode)
+                throw new AiException("The AI provider returned an error.");
+            return body;
         }
-        catch (HttpRequestException)
+        catch (HttpRequestException ex)
         {
-            throw new AiNetworkException();
+            throw new AiNetworkException(ex);
         }
-        var body = await response.Content.ReadAsStringAsync(cancellationToken);
-        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-            throw new AiAuthenticationException();
-        if ((int)response.StatusCode == 429)
-            throw new AiRateLimitException();
-        if ((int)response.StatusCode >= 500)
-            throw new AiNetworkException();
-        if (!response.IsSuccessStatusCode)
-            throw new AiException("The AI provider returned an error.");
-        return body;
     }
 
     static string ReadPath(string body, Func<JsonElement, string> read)
@@ -254,7 +272,7 @@ public sealed class AiRouter : IAiClient
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
         {
-            throw new AiMalformedException();
+            throw new AiMalformedException(ex);
         }
     }
 
@@ -272,7 +290,12 @@ public sealed class AiRouter : IAiClient
         return key;
     }
 
-    static string Trim(string url) => url.TrimEnd('/');
+    static string LocalBase(string url, string fallback)
+    {
+        if (!LocalAddress.TryNormalize(url, fallback, out var normalized))
+            throw new AiException("Local models stay on this PC. Use 127.0.0.1 or localhost.");
+        return normalized;
+    }
 }
 
 public static class Planner

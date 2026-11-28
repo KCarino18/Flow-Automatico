@@ -10,6 +10,25 @@ public partial class App : Application
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         var args = e.Args;
         var fileName = Path.GetFileName(Environment.ProcessPath ?? "");
+        CrashLog.Use(AppPaths.DataDirectory);
+        CrashLog.Role = RoleFor(fileName, args);
+        DispatcherUnhandledException += (_, eventArgs) =>
+        {
+            var line = CrashLog.Fail("unhandled", eventArgs.Exception);
+            if (!string.IsNullOrWhiteSpace(line))
+                MessageBox.Show(line, ProductInfo.Name);
+            eventArgs.Handled = true;
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, eventArgs) =>
+        {
+            if (eventArgs.ExceptionObject is Exception ex)
+                CrashLog.Fail("unhandled", ex);
+        };
+        TaskScheduler.UnobservedTaskException += (_, eventArgs) =>
+        {
+            CrashLog.Fail("unhandled", eventArgs.Exception);
+            eventArgs.SetObserved();
+        };
 
         if (Has(args, "--apply-update"))
         {
@@ -34,7 +53,7 @@ public partial class App : Application
 
         if (Has(args, "--worker"))
         {
-            Environment.ExitCode = WorkerProgram.Run(args);
+            Environment.ExitCode = Task.Run(() => WorkerProgram.Run(args)).GetAwaiter().GetResult();
             Shutdown();
             return;
         }
@@ -47,7 +66,8 @@ public partial class App : Application
             }
             catch (Exception ex)
             {
-                MessageBox.Show(ex.Message, ProductInfo.Name);
+                var line = CrashLog.Fail("remove tasks", ex);
+                MessageBox.Show(string.IsNullOrWhiteSpace(line) ? "Scheduled tasks could not be removed." : line, ProductInfo.Name);
             }
             Shutdown(0);
             return;
@@ -63,39 +83,75 @@ public partial class App : Application
 
         var startup = new StartupWindow();
         startup.ShowDialog();
-        if (!LicenseWindow.Ensure())
+        Dispatcher.BeginInvoke(async () =>
         {
-            Shutdown(0);
-            return;
-        }
+            try
+            {
+                if (!await LicenseWindow.EnsureAsync())
+                {
+                    Shutdown(0);
+                    return;
+                }
 
-        var main = new MainWindow(startup.UpdateMessage);
-        MainWindow = main;
-        main.Closed += (_, _) => Shutdown();
-        main.Show();
+                var main = new MainWindow(startup.UpdateMessage);
+                MainWindow = main;
+                main.Closed += (_, _) => Shutdown();
+                main.Show();
+            }
+            catch (Exception ex)
+            {
+                var line = CrashLog.Fail("license check", ex);
+                if (!string.IsNullOrWhiteSpace(line))
+                    MessageBox.Show(line, ProductInfo.Name);
+                Shutdown(1);
+            }
+        });
+    }
+
+    static string RoleFor(string fileName, string[] args)
+    {
+        if (fileName.Equals("Setup.exe", StringComparison.OrdinalIgnoreCase) || Has(args, "--install"))
+            return "setup";
+        if (fileName.Equals("Uninstall.exe", StringComparison.OrdinalIgnoreCase) || Has(args, "--uninstall"))
+            return "uninstall";
+        if (Has(args, "--apply-update"))
+            return "updater";
+        if (Has(args, "--worker"))
+            return "worker";
+        return "studio";
     }
 
     static void ApplyDownloadedUpdate(string[] args)
     {
+        CrashLog.Trace("apply update");
         var zip = ValueAfter(args, "--apply-update");
         var index = Array.FindIndex(args, arg => arg.Equals("--apply-update", StringComparison.OrdinalIgnoreCase));
         if (zip == null || index < 0 || args.Length < index + 4)
             return;
         var installDirectory = args[index + 2];
-        if (int.TryParse(args[index + 3], out var processId))
+        try
         {
-            try
+            if (int.TryParse(args[index + 3], out var processId))
             {
-                System.Diagnostics.Process.GetProcessById(processId).WaitForExit(20000);
+                try
+                {
+                    System.Diagnostics.Process.GetProcessById(processId).WaitForExit(20000);
+                }
+                catch (ArgumentException)
+                {
+                }
             }
-            catch (ArgumentException)
-            {
-            }
+            UpdateInstaller.Apply(File.ReadAllBytes(zip), installDirectory, directory => File.Exists(Path.Combine(directory, "FlowAutomatico.exe")));
+            var exe = Path.Combine(installDirectory, "FlowAutomatico.exe");
+            if (File.Exists(exe))
+                System.Diagnostics.Process.Start(exe);
         }
-        UpdateInstaller.Apply(File.ReadAllBytes(zip), installDirectory, directory => File.Exists(Path.Combine(directory, "FlowAutomatico.exe")));
-        var exe = Path.Combine(installDirectory, "FlowAutomatico.exe");
-        if (File.Exists(exe))
-            System.Diagnostics.Process.Start(exe);
+        catch (Exception ex)
+        {
+            var line = CrashLog.Fail("apply update", ex);
+            if (!string.IsNullOrWhiteSpace(line))
+                MessageBox.Show(line, ProductInfo.Name);
+        }
     }
 
     public static bool Has(string[] args, string flag) =>

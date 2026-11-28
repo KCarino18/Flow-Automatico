@@ -185,12 +185,13 @@ public interface ILicenseTransport
 
 public sealed class HttpLicenseTransport : ILicenseTransport
 {
+    static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(20) };
+
     public async Task<string> PostAsync(string url, string form, CancellationToken cancellationToken)
     {
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         using var content = new StringContent(form, Encoding.UTF8, "application/x-www-form-urlencoded");
-        using var response = await client.PostAsync(url, content, cancellationToken);
-        return await response.Content.ReadAsStringAsync(cancellationToken);
+        using var response = await Client.PostAsync(url, content, cancellationToken).ConfigureAwait(false);
+        return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
     }
 }
 
@@ -200,6 +201,13 @@ public sealed class LicenseRecord
     public string SaleId { get; set; } = "";
     public string LicenseKey { get; set; } = "";
     public DateTimeOffset VerifiedAt { get; set; }
+}
+
+public sealed class LicenseRejectedException : Exception
+{
+    public LicenseRejectedException(string message) : base(message)
+    {
+    }
 }
 
 public sealed class LicenseStatus
@@ -233,8 +241,9 @@ public sealed class LicenseService
             var plain = _protector.Unprotect(File.ReadAllBytes(_path));
             return JsonSerializer.Deserialize<LicenseRecord>(plain, JsonOptions.File);
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or CryptographicException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or System.Security.Cryptography.CryptographicException)
         {
+            CrashLog.Fail("license check", ex);
             return null;
         }
     }
@@ -244,6 +253,7 @@ public sealed class LicenseService
         var key = licenseKey.Trim();
         if (key.Length < 8)
             return new LicenseStatus { Message = "Enter the license key from your Gumroad receipt." };
+        CrashLog.Remember(key);
 
         var form = "product_id=" + Uri.EscapeDataString(_productId)
             + "&license_key=" + Uri.EscapeDataString(key)
@@ -251,10 +261,11 @@ public sealed class LicenseService
         string body;
         try
         {
-            body = await _transport.PostAsync("https://api.gumroad.com/v2/licenses/verify", form, cancellationToken);
+            body = await _transport.PostAsync("https://api.gumroad.com/v2/licenses/verify", form, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
         {
+            CrashLog.Fail("license check", ex);
             var existing = Read();
             if (existing != null && existing.LicenseKey == key)
                 return new LicenseStatus { Active = true, Message = "Couldn't confirm the license online. The saved license is still in use." };
@@ -266,8 +277,9 @@ public sealed class LicenseService
         {
             doc = JsonDocument.Parse(body);
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
+            CrashLog.Fail("license check", ex);
             return new LicenseStatus { Message = "Gumroad returned a response this app could not read." };
         }
 
@@ -307,14 +319,7 @@ public sealed class LicenseService
         var existing = Read();
         if (existing == null)
             return new LicenseStatus { Message = "Enter the license key from your Gumroad receipt." };
-        try
-        {
-            return await ActivateAsync(existing.LicenseKey, cancellationToken);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
-        {
-            return new LicenseStatus { Active = true, Message = "Couldn't confirm the license online. The saved license is still in use." };
-        }
+        return await ActivateAsync(existing.LicenseKey, cancellationToken).ConfigureAwait(false);
     }
 
     public void Delete()
@@ -335,9 +340,4 @@ public sealed class LicenseService
     static bool Flag(JsonElement purchase, string name) =>
         purchase.TryGetProperty(name, out var value) &&
         (value.ValueKind == JsonValueKind.True || (value.ValueKind == JsonValueKind.String && value.GetString() == "true"));
-}
-
-internal class CryptographicException : Exception
-{
-    public CryptographicException(string message) : base(message) { }
 }

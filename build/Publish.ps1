@@ -13,17 +13,17 @@ Set-Content -Encoding ascii "publish\Setup.exe.sha256" $hash
 if (Test-Path "publish\update.zip") { Remove-Item "publish\update.zip" }
 Compress-Archive -Path "publish\app\FlowAutomatico.exe" -DestinationPath "publish\update.zip"
 $zipHash = (Get-FileHash "publish\update.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-Copy-Item "publish\update.zip" "publish\FlowAutomatico-1.0.0-win-x64.zip" -Force
+Copy-Item "publish\update.zip" "publish\FlowAutomatico-1.0.1-win-x64.zip" -Force
 
 $manifest = @"
 {
   "product": "Flow Automatico",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "platform": "win-x64",
   "channel": "stable",
-  "url": "https://github.com/KCarino18/Flow-Automatico/releases/download/v1.0.0/FlowAutomatico-1.0.0-win-x64.zip",
+  "url": "https://github.com/KCarino18/Flow-Automatico/releases/download/v1.0.1/FlowAutomatico-1.0.1-win-x64.zip",
   "sha256": "$zipHash",
-  "notes": "First release."
+  "notes": "Fixes startup, worker runs, folder triggers, undo, and path checks."
 }
 "@
 $manifestPath = "updates\win-x64\manifest.json"

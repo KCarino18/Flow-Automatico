@@ -1,0 +1,35 @@
+---
+description: Catch errors and record them with CrashLog so a fix matches the existing crash journal
+globs: "**/*.cs"
+alwaysApply: true
+---
+
+# Error handling
+
+Wrap process boundaries and calls that can fail (files, network, license, updates, providers, install, worker) in try-catch. Name the operation, trace it first, and on failure call `CrashLog.Fail` so the crash file records where, how, and why.
+
+```csharp
+// BAD: the failure disappears, or the message can contain a key
+try { Save(); }
+catch { }
+catch (Exception ex) { MessageBox.Show(ex.Message, ProductInfo.Name); }
+
+// GOOD
+CrashLog.Trace("save");
+try
+{
+    Save();
+}
+catch (Exception ex)
+{
+    var line = CrashLog.Fail("save", ex);
+    if (!string.IsNullOrWhiteSpace(line))
+        MessageBox.Show(line, ProductInfo.Name);
+}
+```
+
+- Catch the specific exception when the caller must keep going (`IOException`, `AiNetworkException`, `PathRejectedException`). Still call `CrashLog.Fail` with that exception before turning it into a run status or a window message.
+- Leave cancellation (`OperationCanceledException`) as a cancel. Do not write a crash file for it.
+- Pass secrets through `CrashLog.SetSecrets` or `CrashLog.Remember` before the call. Do not write API keys, license keys, or `sk-` values into a message, log, or export.
+- A handled failure still gets a crash file. An empty catch is only allowed when the next step must proceed and `CrashLog.Fail` was already called, as uninstall does after a trigger-removal failure.
+- Do not send the log anywhere. The dialog line from `Fail` is the path under `data\crashes\`.

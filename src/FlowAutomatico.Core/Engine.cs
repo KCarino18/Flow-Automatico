@@ -135,6 +135,10 @@ public sealed class WorkflowEngine
         run.Status = RunStatus.Running;
         run.Error = null;
         _store.SaveRun(run);
+        CrashLog.SetSecrets(_secrets);
+        CrashLog.SetContext(workflow.Id, run.Id, null);
+        if (run.DryRun)
+            CrashLog.Trace("dry-run", _store.Root);
 
         var entryType = NodeTypes.ForStartMode(run.StartMode);
         var queue = new Queue<string>(workflow.Nodes.Where(n => n.Type == entryType).Select(n => n.Id));
@@ -162,10 +166,14 @@ public sealed class WorkflowEngine
                 continue;
             }
 
+            CrashLog.SetContext(workflow.Id, run.Id, node.Id);
+            if (node.Type is NodeTypes.ListFolder or NodeTypes.ReadFile or NodeTypes.CopyFile or NodeTypes.MoveFile or NodeTypes.WriteFile or NodeTypes.DeleteFile)
+                CrashLog.Trace("file action", _store.Root);
+
             StepResult step;
             try
             {
-                step = await ExecuteNodeAsync(workflow, run, node, cancellationToken);
+                step = await ExecuteNodeAsync(workflow, run, node, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -173,31 +181,15 @@ public sealed class WorkflowEngine
             }
             catch (PathRejectedException ex)
             {
-                return Fail(run, ex.Message);
-            }
-            catch (AiBudgetException ex)
-            {
-                return Fail(run, ex.Message);
-            }
-            catch (AiAuthenticationException)
-            {
-                return Fail(run, "The AI provider rejected the credential.");
-            }
-            catch (AiRateLimitException)
-            {
-                return Fail(run, "The AI provider rate limit was reached.");
-            }
-            catch (AiNetworkException)
-            {
-                return Fail(run, "The AI provider could not be reached. The finished steps were kept so you can resume.");
-            }
-            catch (AiMalformedException)
-            {
-                return Fail(run, "The AI provider returned a response this step could not use.");
+                return FailStep(run, "file action", ex, ex.Message);
             }
             catch (IOException ex)
             {
-                return Fail(run, "The disk rejected a file change: " + Redaction.Redact(ex.Message, _secrets));
+                return FailStep(run, "file action", ex, "The disk rejected a file change: " + Redaction.Redact(ex.Message, _secrets));
+            }
+            catch (AiException ex)
+            {
+                return FailStep(run, "provider call", ex, ProviderMessage(ex));
             }
 
             if (step.Kind == StepKind.Wait)
@@ -288,7 +280,7 @@ public sealed class WorkflowEngine
             case NodeTypes.DeleteFile:
                 return DeleteFile(workflow, run, node);
             case NodeTypes.AiExtract:
-                return await ExtractAsync(workflow, run, node, cancellationToken);
+                return await ExtractAsync(workflow, run, node, cancellationToken).ConfigureAwait(false);
             default:
                 throw new PathRejectedException("Node type '" + node.Type + "' is not allowed.");
         }
@@ -423,7 +415,7 @@ public sealed class WorkflowEngine
             MaxRetries = settings.MaxRetries,
             OllamaBase = settings.OllamaBase,
             LmStudioBase = settings.LmStudioBase
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
         run.Variables[node.ConfigValue("variable", "extract")] = result.Text;
         Log(run, node, "ai-extract", provider, Redaction.Redact(result.Text, _secrets), null);
         return StepResult.Done();
@@ -490,6 +482,21 @@ public sealed class WorkflowEngine
         });
     }
 
+    RunOutcome FailStep(RunDocument run, string operation, Exception exception, string message)
+    {
+        CrashLog.Fail(operation, exception, _store.Root);
+        return Fail(run, message);
+    }
+
+    static string ProviderMessage(AiException exception) => exception switch
+    {
+        AiAuthenticationException => "The AI provider rejected the credential.",
+        AiRateLimitException => "The AI provider rate limit was reached.",
+        AiNetworkException => "The AI provider could not be reached. The finished steps were kept so you can resume.",
+        AiMalformedException => "The AI provider returned a response this step could not use.",
+        _ => exception.Message
+    };
+
     RunOutcome Fail(RunDocument run, string message)
     {
         run.Status = RunStatus.Failed;
@@ -511,9 +518,16 @@ public sealed class WorkflowEngine
 
     static string NewToken() => Guid.NewGuid().ToString("n");
 
-    public bool UndoLatest()
+    public bool UndoLatest(string? workflowId = null)
     {
-        var action = _store.ListActions().LastOrDefault(a => !a.Undone && !string.IsNullOrWhiteSpace(a.UndoToken));
+        HashSet<string>? runIds = null;
+        if (!string.IsNullOrWhiteSpace(workflowId))
+            runIds = _store.ListRuns().Where(run => run.WorkflowId == workflowId).Select(run => run.Id).ToHashSet(StringComparer.Ordinal);
+        var action = _store.ListActions()
+            .Where(item => !item.Undone && !string.IsNullOrWhiteSpace(item.UndoToken))
+            .Where(item => runIds == null || runIds.Contains(item.RunId))
+            .OrderBy(item => item.At)
+            .LastOrDefault();
         if (action?.UndoToken == null)
             return false;
         if (!_files.Restore(action.UndoToken))
@@ -588,6 +602,9 @@ public static class FolderEvents
             && (resolved.Equals(folder, StringComparison.OrdinalIgnoreCase)
                 || resolved.StartsWith(folder.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
     }
+
+    public static bool Accepts(WatcherChangeTypes change, WorkflowDocument workflow, string fullPath) =>
+        change == WatcherChangeTypes.Created && ShouldStart(workflow, fullPath);
 }
 
 public static class InstallLayout

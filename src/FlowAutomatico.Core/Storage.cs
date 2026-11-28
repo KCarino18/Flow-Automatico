@@ -56,8 +56,9 @@ public static class Migrations
                     File.WriteAllText(file, text);
                 }
             }
-            catch (IOException)
+            catch (IOException ex)
             {
+                CrashLog.Fail("store migration", ex, root);
             }
         }
 

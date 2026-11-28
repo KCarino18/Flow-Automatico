@@ -64,6 +64,9 @@ public sealed class RunDocument
     public string? Error { get; set; }
     public DateTimeOffset StartedAt { get; set; } = DateTimeOffset.Now;
     public DateTimeOffset? FinishedAt { get; set; }
+
+    [JsonIgnore]
+    public string HistoryLabel => StartedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + "  " + Status;
 }
 
 public sealed class ActionLogDocument

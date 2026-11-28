@@ -13,10 +13,11 @@ public partial class LicenseWindow : Window
         Status.Text = message;
     }
 
-    public static bool Ensure()
+    public static async Task<bool> EnsureAsync()
     {
+        CrashLog.Trace("license check");
         var service = new LicenseService(AppPaths.LicenseFile, new DpapiProtector(), new HttpLicenseTransport());
-        var status = service.CheckStartupAsync(CancellationToken.None).GetAwaiter().GetResult();
+        var status = await service.CheckStartupAsync(CancellationToken.None);
         if (status.Active)
             return true;
         var window = new LicenseWindow(service, status.Message);
@@ -28,8 +29,16 @@ public partial class LicenseWindow : Window
         if (_service == null)
             return;
         Status.Text = "Checking the receipt with Gumroad...";
+        CrashLog.Trace("license check");
+        CrashLog.Remember(KeyBox.Text);
         var result = await _service.ActivateAsync(KeyBox.Text, CancellationToken.None);
         Status.Text = result.Message;
+        if (!result.Active && result.ConfirmedOnline)
+        {
+            var line = CrashLog.Fail("license check", new LicenseRejectedException(result.Message));
+            if (!string.IsNullOrWhiteSpace(line))
+                Status.Text = result.Message + Environment.NewLine + line;
+        }
         if (result.Active)
             DialogResult = true;
     }

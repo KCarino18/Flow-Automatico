@@ -40,9 +40,11 @@ public partial class DescribeWindow : Window
             return;
         }
         Error.Text = "Sending the text above...";
+        var secrets = new WindowsCredentialStore();
+        CrashLog.SetSecrets(secrets.Values());
         try
         {
-            var router = new AiRouter(new WindowsCredentialStore());
+            var router = new AiRouter(secrets);
             var result = await router.GenerateAsync(new GenerateRequest
             {
                 Provider = settings.Provider,
@@ -64,7 +66,10 @@ public partial class DescribeWindow : Window
         }
         catch (Exception ex)
         {
-            Error.Text = Redaction.Redact(ex.Message, new WindowsCredentialStore().Values());
+            var line = CrashLog.Fail("provider call", ex);
+            Error.Text = Redaction.Redact(ex.Message, secrets.Values());
+            if (!string.IsNullOrWhiteSpace(line))
+                Error.Text += Environment.NewLine + line;
         }
     }
 

@@ -29,10 +29,25 @@ public static class InstallerHost
 {
     public static void Install()
     {
+        CrashLog.Trace("install");
+        try
+        {
+            InstallCore();
+        }
+        catch (Exception ex)
+        {
+            var line = CrashLog.Fail("install", ex);
+            MessageBox.Show(string.IsNullOrWhiteSpace(line) ? ex.Message : line, ProductInfo.Name);
+        }
+    }
+
+    static void InstallCore()
+    {
         var source = Environment.ProcessPath ?? throw new InvalidOperationException("The installer could not find itself.");
         if (!HashMatches(source))
         {
-            MessageBox.Show("The installer hash did not match. Flow Automatico was not installed.", ProductInfo.Name);
+            var line = CrashLog.Fail("install", new InvalidOperationException("The installer hash did not match."));
+            MessageBox.Show("The installer hash did not match. Flow Automatico was not installed. " + line, ProductInfo.Name);
             return;
         }
 
@@ -54,7 +69,8 @@ public static class InstallerHost
         }
         catch (Exception ex)
         {
-            MessageBox.Show("Installed, but the sign-in trigger could not be registered. " + ex.Message, ProductInfo.Name);
+            var line = CrashLog.Fail("install", ex);
+            MessageBox.Show("Installed, but the sign-in trigger could not be registered. " + ex.Message + (string.IsNullOrWhiteSpace(line) ? "" : " " + line), ProductInfo.Name);
         }
 
         MessageBox.Show("Flow Automatico is installed for this Windows user. Your workflows stay on this PC. No administrator account was required.", ProductInfo.Name);
@@ -63,23 +79,34 @@ public static class InstallerHost
 
     public static void Uninstall()
     {
+        CrashLog.Trace("uninstall");
         try
         {
             new WindowsTriggerRegistrar().RemoveAll();
         }
-        catch
+        catch (Exception ex)
         {
+            CrashLog.Fail("uninstall", ex);
         }
 
-        var programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-        foreach (var name in new[] { "Flow Automatico.lnk", "Uninstall Flow Automatico.lnk" })
+        try
         {
-            var link = Path.Combine(programs, name);
-            if (File.Exists(link))
-                File.Delete(link);
-        }
+            var programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+            foreach (var name in new[] { "Flow Automatico.lnk", "Uninstall Flow Automatico.lnk" })
+            {
+                var link = Path.Combine(programs, name);
+                if (File.Exists(link))
+                    File.Delete(link);
+            }
 
-        InstallLayout.RemoveProgramFiles(AppPaths.Root);
+            InstallLayout.RemoveProgramFiles(AppPaths.Root);
+        }
+        catch (Exception ex)
+        {
+            var line = CrashLog.Fail("uninstall", ex);
+            MessageBox.Show(string.IsNullOrWhiteSpace(line) ? ex.Message : line, ProductInfo.Name);
+            return;
+        }
         MessageBox.Show("Program files were removed. Your workflows, backups, credentials, and license were kept.", ProductInfo.Name);
         var self = Environment.ProcessPath;
         if (!string.IsNullOrWhiteSpace(self) && self.EndsWith("Uninstall.exe", StringComparison.OrdinalIgnoreCase))
