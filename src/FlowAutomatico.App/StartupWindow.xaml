@@ -1,0 +1,16 @@
+<Window x:Class="FlowAutomatico.StartupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:FlowAutomatico"
+        Title="Flow Automatico" Width="560" Height="280" WindowStartupLocation="CenterScreen" ResizeMode="NoResize">
+    <StackPanel Margin="28">
+        <StackPanel Orientation="Horizontal">
+            <local:Mark Width="40" Height="40" />
+            <StackPanel Margin="14,0,0,0">
+                <TextBlock Text="Flow Automatico" Style="{StaticResource Heading}" FontSize="28" />
+                <TextBlock Text="AI Desktop Automation Studio" FontSize="14" Foreground="#2DD4BF" />
+            </StackPanel>
+        </StackPanel>
+        <TextBlock x:Name="Message" Margin="0,28,0,0" FontSize="15" TextWrapping="Wrap" Text="Checking for the latest version..." />
+    </StackPanel>
+</Window>

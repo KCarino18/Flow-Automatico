@@ -1,0 +1,11 @@
+bin/
+obj/
+.vs/
+*.user
+publish/
+payload.zip
+payload.sha256
+.secrets/
+*.pem
+*.pfx
+TestResults/

@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/FlowAutomatico.Core/FlowAutomatico.Core.csproj" />
+  <Project Path="src/FlowAutomatico.App/FlowAutomatico.App.csproj" />
+  <Project Path="src/FlowAutomatico.Tests/FlowAutomatico.Tests.csproj" />
+  <Project Path="src/FlowAutomatico.Keygen/FlowAutomatico.Keygen.csproj" />
+</Solution>

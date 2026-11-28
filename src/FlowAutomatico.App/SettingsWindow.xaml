@@ -1,0 +1,35 @@
+<Window x:Class="FlowAutomatico.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Settings" Width="640" Height="680" WindowStartupLocation="CenterScreen">
+    <DockPanel Margin="20">
+        <Button DockPanel.Dock="Bottom" HorizontalAlignment="Left" Content="Save" Click="Save_Click" AutomationProperties.Name="Save settings" />
+        <ScrollViewer>
+            <StackPanel>
+                <TextBlock Text="Your AI connection" Style="{StaticResource Heading}" FontSize="24" />
+                <TextBlock Margin="0,8,0,8" TextWrapping="Wrap" Text="Keys stay in Windows Credential Manager. They are not written into workflows, logs, or exports. Consumer chat subscriptions may not include API access." />
+                <TextBlock Text="Provider" FontWeight="Bold" />
+                <ComboBox x:Name="ProviderBox" Margin="0,4,0,8" AutomationProperties.Name="AI provider" />
+                <TextBlock Text="Model" FontWeight="Bold" />
+                <TextBox x:Name="ModelBox" FontFamily="Consolas" AutomationProperties.Name="Model" />
+                <TextBlock Text="Budget USD" FontWeight="Bold" />
+                <TextBox x:Name="BudgetBox" FontFamily="Consolas" AutomationProperties.Name="Budget" />
+                <TextBlock Text="Timeout seconds" FontWeight="Bold" />
+                <TextBox x:Name="TimeoutBox" FontFamily="Consolas" AutomationProperties.Name="Timeout" />
+                <TextBlock Text="Retries" FontWeight="Bold" />
+                <TextBox x:Name="RetryBox" FontFamily="Consolas" AutomationProperties.Name="Retries" />
+                <TextBlock Text="Ollama address" FontWeight="Bold" />
+                <TextBox x:Name="OllamaBox" FontFamily="Consolas" AutomationProperties.Name="Ollama address" />
+                <TextBlock Text="LM Studio address" FontWeight="Bold" />
+                <TextBox x:Name="LmBox" FontFamily="Consolas" AutomationProperties.Name="LM Studio address" />
+                <TextBlock Text="OpenAI key" FontWeight="Bold" />
+                <PasswordBox x:Name="OpenAiKey" Margin="0,0,0,8" AutomationProperties.Name="OpenAI key" />
+                <TextBlock Text="Anthropic key" FontWeight="Bold" />
+                <PasswordBox x:Name="AnthropicKey" Margin="0,0,0,8" AutomationProperties.Name="Anthropic key" />
+                <TextBlock Text="Gemini key" FontWeight="Bold" />
+                <PasswordBox x:Name="GeminiKey" Margin="0,0,0,8" AutomationProperties.Name="Gemini key" />
+                <TextBlock x:Name="Saved" Foreground="#2DD4BF" TextWrapping="Wrap" />
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

@@ -1,0 +1,9 @@
+{
+  "product": "Flow Automatico",
+  "version": "1.0.0",
+  "platform": "win-x64",
+  "channel": "stable",
+  "url": "https://github.com/KCarino18/Flow-Automatico/releases/download/v1.0.0/FlowAutomatico-1.0.0-win-x64.zip",
+  "sha256": "dadc467f6fb1b6d22801dd114b9d191f0fc79eba094e312c372ebb369a906f20",
+  "notes": "First release."
+}
